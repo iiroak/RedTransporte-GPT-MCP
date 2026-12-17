@@ -1,4 +1,4 @@
-# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:3125f3115a11450e. Do not edit.
+# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:2534fb2d1ea9610f. Do not edit.
 """Shared runtime for the internal admin API of iroak MCP services.
 
 Source of truth: AdminWeb-GPT-MCP/kit/python/admin_kit.py. Each MCP repository
@@ -360,7 +360,7 @@ class MariaDBSecretStore:
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS kit_entries ("
                 "kind VARCHAR(16) NOT NULL, name VARCHAR(190) NOT NULL, "
-                "value VARBINARY(16384) NOT NULL, key_id INT NOT NULL, "
+                "value MEDIUMBLOB NOT NULL, key_id INT NOT NULL, "
                 "updated_at VARCHAR(32) NOT NULL, PRIMARY KEY(kind, name)) ENGINE=InnoDB"
             )
             cur.execute(
@@ -418,7 +418,7 @@ class MariaDBSecretStore:
     def _aad(self, kind: str, name: str) -> bytes:
         return f"{self.service}|{kind}|{name}".encode()
 
-    def _put(self, kind: str, name: str, value: str) -> None:
+    def _put(self, kind: str, name: str, value: str, touch: bool = True) -> None:
         def work(cur):
             key_id, dek = self._current_dek(cur)
             nonce = os.urandom(12)
@@ -428,7 +428,8 @@ class MariaDBSecretStore:
                 "ON DUPLICATE KEY UPDATE value=VALUES(value), key_id=VALUES(key_id), updated_at=VALUES(updated_at)",
                 (kind, name, blob, key_id, _now()),
             )
-            self._touch(cur)
+            if touch:
+                self._touch(cur)
 
         self._run(work)
 
@@ -460,10 +461,11 @@ class MariaDBSecretStore:
 
         return self._run(work)
 
-    def _delete(self, kind: str, name: str) -> None:
+    def _delete(self, kind: str, name: str, touch: bool = True) -> None:
         def work(cur):
             cur.execute("DELETE FROM kit_entries WHERE kind=%s AND name=%s", (kind, name))
-            self._touch(cur)
+            if touch:
+                self._touch(cur)
 
         self._run(work)
 
@@ -518,7 +520,7 @@ class MariaDBSecretStore:
         except SecretStoreError as exc:
             _log.warning("no se pudo refrescar el espejo local: %s", exc)
             return
-        wanted = {(k, n): v for k, n, v in rows}
+        wanted = {(k, n): v for k, n, v in rows if k in ("secret", "setting")}
         with self.mirror._db() as db:
             db.execute("DELETE FROM secrets")
             db.execute("DELETE FROM settings")
@@ -547,6 +549,37 @@ class MariaDBSecretStore:
             return len(rows)
 
         return self._run(work)
+
+    # generic access -------------------------------------------------------
+    # For services that keep more than config here (e.g. session cookies).
+    # ``touch=False`` does not mark a pending restart.
+
+    def put(self, kind: str, name: str, value: str, *, touch: bool = True) -> None:
+        self._put(kind, name, value, touch)
+
+    def get(self, kind: str, name: str) -> str | None:
+        row = self._get(kind, name)
+        return row[0] if row else None
+
+    def delete(self, kind: str, name: str, *, touch: bool = True) -> None:
+        self._delete(kind, name, touch)
+
+    def entries(self) -> list[tuple[str, str, str]]:
+        """Every ``(kind, name, value)``, decrypted."""
+
+        return self._all()
+
+    def meta(self, name: str) -> str | None:
+        return self._meta(name)
+
+    def set_meta(self, name: str, value: str) -> None:
+        def work(cur):
+            cur.execute(
+                "INSERT INTO kit_meta(name,value) VALUES(%s,%s) ON DUPLICATE KEY UPDATE value=VALUES(value)",
+                (name, value),
+            )
+
+        self._run(work)
 
     def _fallback(self, what: str, exc: Exception) -> None:
         _log.warning("MariaDB no disponible; %s desde el espejo local: %s", what, exc)
