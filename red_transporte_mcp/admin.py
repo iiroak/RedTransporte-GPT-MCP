@@ -12,7 +12,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .secret_store import SecretStore, SecretStoreError
+from . import admin_kit
+from .admin_kit import SecretStore, SecretStoreError
 
 
 def manifest() -> dict[str, Any]:
@@ -123,11 +124,7 @@ class RedAdminController:
         return os.getenv(env_name, default)
 
     def _secret_status(self, name: str, env_name: str) -> dict[str, object]:
-        if self.store:
-            stored = self.store.secret_status(name)
-            if stored["configured"] or stored["updated_at"]:
-                return stored
-        return {"configured": bool(os.getenv(env_name, "")), "updated_at": None}
+        return admin_kit.secret_status(self.store, name, os.getenv(env_name, ""))
 
     def _allowed_api_urls(self) -> set[str]:
         configured = os.getenv("RED_TRANSPORTE_API_ALLOWED_URLS", "")
@@ -135,6 +132,7 @@ class RedAdminController:
         return {value.rstrip("/") for value in values if value}
 
     async def _guard(self, request: Request, handler):
+        admin_kit.ensure_logging()
         if not self.authorized(request):
             return JSONResponse({"error": "admin token requerido"}, status_code=403)
         try:
@@ -153,24 +151,35 @@ class RedAdminController:
             api_url = self._setting("api_url", "RED_TRANSPORTE_API_URL", "http://localhost:8000")
             ready = False
             allowed_url = api_url.rstrip("/") in self._allowed_api_urls()
+            upstream_error = ""
             if configured and allowed_url:
-                async with httpx.AsyncClient(
-                    base_url=api_url,
-                    headers={"Authorization": f"Bearer {self._secret('api_token', 'RED_TRANSPORTE_API_TOKEN')}"},
-                    timeout=5,
-                ) as client:
-                    response = await client.get("/stats")
-                    ready = response.status_code == 200
+                try:
+                    async with httpx.AsyncClient(
+                        base_url=api_url,
+                        headers={"Authorization": f"Bearer {self._secret('api_token', 'RED_TRANSPORTE_API_TOKEN')}"},
+                        timeout=5,
+                    ) as client:
+                        response = await client.get("/stats")
+                        ready = response.status_code == 200
+                        if not ready:
+                            upstream_error = f"API upstream respondió {response.status_code}"
+                except httpx.HTTPError as exc:
+                    upstream_error = f"API upstream no responde ({type(exc).__name__})"
             return JSONResponse(
                 {
                     "state": "healthy" if ready else ("degraded" if configured else "unconfigured"),
                     "liveness": "ok",
                     "readiness": "ready" if ready else "not_ready",
                     "upstream": api_url,
+                    "pending_restart": admin_kit.pending_restart(self.store),
                     "message": (
                         "API upstream validada"
                         if ready
-                        else ("URL de API no permitida" if not allowed_url else "API upstream no validada")
+                        else (
+                            "URL de API no permitida"
+                            if not allowed_url
+                            else (upstream_error or "API upstream no validada")
+                        )
                     ),
                 }
             )
@@ -205,9 +214,7 @@ class RedAdminController:
             if self.store is None:
                 raise ValueError("RED_TRANSPORTE_DATA_DIR no está configurado")
             section = request.path_params["section"]
-            payload = await request.json()
-            if not isinstance(payload, dict):
-                raise ValueError("payload inválido")
+            payload = await admin_kit.read_json_object(request)
             mappings = {
                 "upstream": {"api_url": "api_url", "api_token": "api_token"},
                 "security": {"mcp_token": "mcp_token", "oauth_secret": "oauth_secret"},
@@ -227,7 +234,7 @@ class RedAdminController:
                     self.store.set_setting("api_url", value)
                 else:
                     self.store.set_secret(mappings[section][name], value)
-            return JSONResponse({"state": "stored", "requires_restart": True})
+            return JSONResponse({"state": "stored", "requires_restart": True, "pending_restart": True})
 
         return await self._guard(request, work)
 
@@ -240,10 +247,11 @@ class RedAdminController:
             if field == "api_url":
                 self.store.delete_setting("api_url")
             elif field in {"api_token", "mcp_token", "oauth_secret"}:
-                self.store.set_secret(field, "")
+                # Remove the override: the service falls back to its environment value.
+                self.store.delete_secret(field)
             else:
                 raise ValueError("campo no encontrado")
-            return JSONResponse({"state": "deleted", "requires_restart": True})
+            return JSONResponse({"state": "deleted", "requires_restart": True, "pending_restart": True})
 
         return await self._guard(request, work)
 
@@ -265,13 +273,7 @@ class RedAdminController:
                     }
                 )
             if action == "restart":
-                return JSONResponse(
-                    {
-                        "state": "accepted",
-                        "requires_restart": True,
-                        "message": "El broker del control plane debe aplicar el reinicio.",
-                    }
-                )
+                return JSONResponse(admin_kit.schedule_restart(reason="panel"))
             raise ValueError("acción no encontrada")
 
         return await self._guard(request, work)
@@ -279,7 +281,7 @@ class RedAdminController:
     async def logs(self, request: Request):
         return await self._guard(
             request,
-            lambda _: JSONResponse({"lines": [], "message": "Los logs se consultan mediante systemd."}),
+            lambda request: JSONResponse(admin_kit.read_logs(admin_kit.logs_limit(request))),
         )
 
     def routes(self) -> list[Route]:

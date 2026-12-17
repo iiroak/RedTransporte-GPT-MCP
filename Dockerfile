@@ -15,10 +15,12 @@ RUN uv sync --locked --no-dev \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system app \
     && useradd --system --gid app --home /app app \
-    && chown -R app:app /app
+    && mkdir -p /data \
+    && chown -R app:app /app /data
 
 USER app
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1 \
+    RED_TRANSPORTE_DATA_DIR=/data
 
 EXPOSE 8001
 
