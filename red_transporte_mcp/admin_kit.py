@@ -1,4 +1,4 @@
-# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:d830bbbf073d31cf. Do not edit.
+# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:0f8d14f5bf2621c1. Do not edit.
 """Shared runtime for the internal admin API of iroak MCP services.
 
 Source of truth: AdminWeb-GPT-MCP/kit/python/admin_kit.py. Each MCP repository
@@ -265,6 +265,9 @@ def schedule_restart(delay: float = 1.0, reason: str = "admin") -> dict[str, Any
         os._exit(0)
 
     def terminate() -> None:
+        if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("ADMIN_KIT_TEST_RESTART"):
+            # Never kill a test runner that exercises the restart action.
+            return
         killer = threading.Timer(20.0, hard_exit)
         killer.daemon = True
         killer.start()
