@@ -1,4 +1,4 @@
-# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:88fdb60b405826f0. Do not edit.
+# Generated from AdminWeb-GPT-MCP kit/python/admin_kit.py sha256:3125f3115a11450e. Do not edit.
 """Shared runtime for the internal admin API of iroak MCP services.
 
 Source of truth: AdminWeb-GPT-MCP/kit/python/admin_kit.py. Each MCP repository
@@ -219,6 +219,18 @@ DB_ENV = {
 _log = logging.getLogger("admin_kit.store")
 
 
+def _env_value(env: dict[str, str], name: str) -> str:
+    """``NAME`` or the content of the file named by ``NAME_FILE``."""
+
+    path = env.get(f"{name}_FILE", "").strip()
+    if path:
+        try:
+            return Path(path).read_text().strip()
+        except OSError as exc:
+            raise SecretStoreError(f"no se pudo leer {name}_FILE") from exc
+    return env.get(name, "")
+
+
 def _b64decode_key(value: str) -> bytes:
     import base64
 
@@ -258,7 +270,7 @@ class MariaDBSecretStore:
             import pymysql  # noqa: F401
         except ImportError as exc:  # pragma: no cover - depends on image
             raise SecretStoreError("falta la dependencia pymysql") from exc
-        keks = [k for k in env.get(DB_ENV["kek"], "").split(",") if k.strip()]
+        keks = [k for k in _env_value(env, DB_ENV["kek"]).split(",") if k.strip()]
         if not keks:
             raise SecretStoreError("ADMIN_KIT_KEK no está configurada")
         self._keks = [_b64decode_key(k) for k in keks]
@@ -266,7 +278,7 @@ class MariaDBSecretStore:
             "host": env[DB_ENV["host"]],
             "port": int(env.get(DB_ENV["port"], "3306")),
             "user": env[DB_ENV["user"]],
-            "password": env.get(DB_ENV["password"], ""),
+            "password": _env_value(env, DB_ENV["password"]),
             "database": env[DB_ENV["name"]],
             "connect_timeout": 5,
             "read_timeout": 10,
@@ -274,7 +286,7 @@ class MariaDBSecretStore:
             "autocommit": False,
             "charset": "utf8mb4",
         }
-        ca = env.get(DB_ENV["ca"], "").strip()
+        ca = _env_value(env, DB_ENV["ca"]).strip()
         if ca:
             if "BEGIN CERTIFICATE" in ca:
                 ca_path = Path(directory) / "db-ca.pem"
