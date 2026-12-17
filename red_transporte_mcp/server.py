@@ -42,10 +42,10 @@ from red_transporte_mcp.oauth import (
     consent_endpoint,
 )
 from red_transporte_mcp import admin_kit
-from red_transporte_mcp.admin_kit import SecretStore
+from red_transporte_mcp.admin_kit import open_store
 
 DATA_DIR = os.getenv("RED_TRANSPORTE_DATA_DIR", "").strip()
-_secret_store = SecretStore(Path(DATA_DIR)) if DATA_DIR else None
+_secret_store = open_store(Path(DATA_DIR), "red") if DATA_DIR else None
 admin_kit.install_logging(DATA_DIR or None, "red-mcp")
 
 
