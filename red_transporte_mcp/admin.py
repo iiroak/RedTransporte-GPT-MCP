@@ -55,12 +55,26 @@ def manifest() -> dict[str, Any]:
                             "type": "string",
                             "title": "Token bootstrap MCP",
                             "writeOnly": True,
+                            "x-rotate": {
+                                "reveal": True,
+                                "impact": (
+                                    "Los clientes que ya autorizaron siguen funcionando mientras no cambie la firma OAuth; "
+                                    "los clientes nuevos, y cualquiera que use el token directo, necesitarán el valor nuevo."
+                                ),
+                            },
                             "minLength": 32,
                         },
                         "oauth_secret": {
                             "type": "string",
                             "title": "Clave de firma OAuth",
                             "writeOnly": True,
+                            "x-rotate": {
+                                "reveal": False,
+                                "impact": (
+                                    "Invalida todas las sesiones OAuth emitidas (tokens de acceso y "
+                                    "de refresco): cada cliente MCP tendrá que volver a autorizar."
+                                ),
+                            },
                             "minLength": 32,
                         },
                     },
